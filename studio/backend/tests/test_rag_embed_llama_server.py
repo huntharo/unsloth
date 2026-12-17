@@ -2238,3 +2238,38 @@ def test_build_env_gives_a_sycl_build_the_venv_oneapi_runtime(monkeypatch, tmp_p
     (bin_dir / "libggml-sycl.so").write_bytes(b"")
     env = LlamaServerBackend()._build_env(str(root), use_gpu = True)
     assert str(venv_lib) in env["LD_LIBRARY_PATH"].split(":")
+
+
+@pytest.mark.parametrize(
+    "platform, gpu, available_gib, repo, projector, expected",
+    [
+        ("darwin", True, 24, "unsloth/bge-small-en-v1.5-GGUF", None, 2048),
+        ("darwin", True, 24, "unsloth/embeddinggemma-300m-GGUF", None, 2048),
+        ("darwin", True, None, "unsloth/embeddinggemma-300m-GGUF", None, 512),
+        ("darwin", True, 4, "unsloth/embeddinggemma-300m-GGUF", None, 512),
+        ("linux", True, 24, "unsloth/embeddinggemma-300m-GGUF", None, 512),
+        ("darwin", False, 24, "unsloth/bge-small-en-v1.5-GGUF", None, 512),
+        ("darwin", True, 24, "other/model", None, 512),
+        ("darwin", True, 24, "unsloth/embeddinggemma-300m-GGUF", "proj", 512),
+    ],
+)
+def test_metal_batch_keeps_input_limit(
+    monkeypatch, platform, gpu, available_gib, repo, projector, expected
+):
+    import psutil
+
+    backend = LlamaServerBackend()
+    backend._model_repo = repo
+    monkeypatch.setattr(sys, "platform", platform)
+
+    def memory():
+        if available_gib is None:
+            raise OSError
+        return types.SimpleNamespace(available = available_gib << 30)
+
+    monkeypatch.setattr(psutil, "virtual_memory", memory)
+    cmd = backend._build_cmd("server", "model.gguf", 1, use_gpu = gpu, mmproj = projector)
+    assert int(cmd[cmd.index("-ub") + 1]) == expected
+    for reported, limit in ((None, 512), (2048, 512), (256, 256)):
+        monkeypatch.setattr(backend, "_server_props", lambda: {"n_ubatch": reported})
+        assert backend._server_batch() == limit

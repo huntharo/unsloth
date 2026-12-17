@@ -55,8 +55,9 @@ _TRANSPORT_ERRORS = (
 
 _GGUF_SCALAR_WIDTHS = {0: 1, 1: 1, 2: 2, 3: 2, 4: 4, 5: 4, 6: 4, 7: 1, 10: 8, 11: 8, 12: 8}
 
-# Matches llama.cpp's -ub default; a longer embedding prompt is refused with a 500.
+# Keep the per-input limit stable even when more prompts fit in a Metal batch.
 _UBATCH_SIZE = 512
+_METAL_BATCH_REPOS = {"unsloth/bge-small-en-v1.5-GGUF", "unsloth/embeddinggemma-300m-GGUF"}
 _TOKEN_COUNT_CACHE_SIZE = 4096
 _TOKENIZE_BATCH = 256
 _TOKENIZE_BATCH_CHARS = 262144
@@ -725,8 +726,23 @@ class LlamaServerBackend:
             "--fit",
             "off",
         ]
-        # Raising -ub preallocates n_vocab * n_ubatch * 4 bytes; /props does not report the batch.
-        cmd += ["-ub", str(_UBATCH_SIZE)]
+        ubatch = _UBATCH_SIZE
+        if (
+            use_gpu
+            and sys.platform == "darwin"
+            and not mmproj
+            and self._model_repo in _METAL_BATCH_REPOS
+        ):
+            # llama.cpp can reserve n_vocab * n_ubatch * 4 bytes (2 GiB for
+            # EmbeddingGemma at 2048). Leave headroom for the model and graph.
+            import psutil
+
+            try:
+                if psutil.virtual_memory().available >= 16 * 1024**3:
+                    ubatch = 2048
+            except (OSError, psutil.Error):
+                pass
+        cmd += ["-ub", str(ubatch)]
         # -1 offloads every layer (matches the chat server); 0 keeps it on CPU.
         cmd += ["-ngl", "-1" if use_gpu else "0"]
         if mmproj:
@@ -1459,8 +1475,7 @@ class LlamaServerBackend:
         return self._positive(self._server_props(), "n_ctx")
 
     def _server_batch(self) -> int | None:
-        """Caps advertised input to the physical batch; non-causal prompts over it are refused."""
-        # Effective physical batch is min(n_batch, n_ubatch), so only n_ubatch can limit us.
+        """A smaller server batch lowers the input limit. A larger one only packs more inputs."""
         found = self._positive(self._server_props(), "n_ubatch")
         return min(found, _UBATCH_SIZE) if found else _UBATCH_SIZE
 
