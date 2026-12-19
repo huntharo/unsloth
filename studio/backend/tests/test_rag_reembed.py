@@ -454,6 +454,10 @@ def test_cancel_and_retirement_stop_before_the_document_in_flight_is_written(mod
     reembed.retire_account_reembed()
     assert (job.thread.is_alive(), job.status, reembed.status()) == (False, "cancelled", None)
     assert _row(document_id) == original
+    models["fail"] = lambda texts: False
+    assert _run_job()["done"] == 1
+    assert _row(document_id) == (embeddings.embedding_identity(NEW), original[1])
+    assert _run_job()["done"] == 0
 
 
 def test_chunks_past_the_limit_embed_a_prefix(models, tmp_path, monkeypatch):
